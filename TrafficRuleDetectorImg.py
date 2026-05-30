@@ -1,14 +1,10 @@
 import argparse
 import time
 from pathlib import Path
-from prometheus_client import Counter
-import requests
-from pprint import pprint
 import random
 import os
 import glob
-from sqlalchemy import false
-regions = ['mx', 'in'] # Change to your country
+from plate_ocr_utils import read_plate_from_rider
 import cv2
 import torch
 import torch.backends.cudnn as cudnn
@@ -121,124 +117,84 @@ def detect(opt):
                             rider_lp_number = None
                             rider_lp_status = None
                             no_of_passengers = 0
+                            # lp_bbox in rider-crop coordinates (set when YOLO detects LP)
+                            _lp_bbox_in_roi = None
 
-                            try:
-                                roi = im0s[y1:y2, x1:x2]
-                                cv2.imwrite('rider.png',roi)
-                            except Exception as e:
-                                print("Error",str(e))
-                                try:
-                                    x1,y1,x2,y2 = int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])
-                                    roi = im0s[y1:y2, x1:x2]
-                                    cv2.imwrite('rider.png',roi)
-                                except Exception as e:
-                                    print("Error 1",str(e))
+                            # --- Crop rider region safely ---
+                            rx1 = max(0, int(xyxy[0]) - 10)
+                            ry1 = max(0, int(xyxy[1]) - 10)
+                            rx2 = min(im0s.shape[1], int(xyxy[2]) + 10)
+                            ry2 = min(im0s.shape[0], int(xyxy[3]) + 10)
+                            roi = im0s[ry1:ry2, rx1:rx2].copy()
+                            if roi.size > 0:
+                                cv2.imwrite('rider.png', roi)
 
-                            
                             rid_dataset = LoadImages('rider.png', img_size=imgsz, stride=stride)
                             rid_t0 = time.time()
                             for rid_path, rid_img, rid_im0s, rid_vid_cap in rid_dataset:
                                 rid_img = torch.from_numpy(rid_img).to(device)
-                                rid_img = rid_img.half() if half else rid_img.float()  # uint8 to fp16/32
-                                rid_img /= 255.0  # 0 - 255 to 0.0 - 1.0
+                                rid_img = rid_img.half() if half else rid_img.float()
+                                rid_img /= 255.0
                                 if rid_img.ndimension() == 3:
                                     rid_img = rid_img.unsqueeze(0)
 
                                 rid_pred = model(rid_img, augment=opt.augment)[0]
-
-
-                                # Apply NMS
                                 rid_pred = non_max_suppression(rid_pred, opt.conf_thres, opt.iou_thres, classes=opt.classes, agnostic=opt.agnostic_nms)
 
-                                # Apply Classifier
                                 if classify:
                                     rid_pred = apply_classifier(rid_pred, modelc, rid_img, rid_im0s)
 
-                                # Process detections
-                                for rid_i, rid_det in enumerate(rid_pred):  # detections per image
+                                for rid_i, rid_det in enumerate(rid_pred):
                                     rid_p, rid_s, rid_im0, rid_frame = rid_path, '', rid_im0s.copy(), getattr(rid_dataset, 'frame', 0)
-
-                                    rid_p = Path(rid_p)  # to Path
-                                    rid_s += '%gx%g ' % rid_img.shape[2:]  # print string
+                                    rid_p = Path(rid_p)
+                                    rid_s += '%gx%g ' % rid_img.shape[2:]
                                     if len(rid_det):
-                                        
-                                        # print(rid_det)
-
-                                        # Rescale boxes from img_size to im0 size
                                         rid_det[:, :4] = scale_coords(rid_img.shape[2:], rid_det[:, :4], rid_im0.shape).round()
 
-                                        # Print results
                                         for rid_c in rid_det[:, -1].unique():
-                                            rid_n = (rid_det[:, -1] == rid_c).sum()  # detections per class
-                                            rid_s += f"{rid_n} {names[int(rid_c)]}{'s' * (rid_n > 1)}, "  # add to string
+                                            rid_n = (rid_det[:, -1] == rid_c).sum()
+                                            rid_s += f"{rid_n} {names[int(rid_c)]}{'s' * (rid_n > 1)}, "
 
-                                        # Write results
                                         for *xyxy, rid_conf, cls in rid_det:
-
-                                            rid_c = int(cls)  # integer class
+                                            rid_c = int(cls)
                                             rid_label = f'{names[rid_c]} {rid_conf:.2f}'
                                             plot_one_box(xyxy, rid_im0, label=rid_label, color=colors[rid_c], line_thickness=3)
-                                            
-                                            
-                                            if names[rid_c] =="Helmet":
+
+                                            if names[rid_c] == "Helmet":
                                                 rider_helmet_status = True
-                                                no_of_passengers = no_of_passengers + 1
+                                                no_of_passengers += 1
 
+                                            if names[rid_c] == "No Helmet":
+                                                rider_helmet_status = False
+                                                no_of_passengers += 1
 
-                                            if names[rid_c] =="No Helmet":
-                                                rider_helmet_status = False                                            
-                                                no_of_passengers = no_of_passengers + 1
-                                                
-
-                                            if names[rid_c] =="LP":
-
-                                                try:
-                                                    x1,y1,x2,y2 = int(xyxy[0])-50, int(xyxy[1])-50, int(xyxy[2])+50, int(xyxy[3])+50
-                                                    lp_roi = roi[y1:y2, x1:x2]
-                                                    cv2.imwrite('rider_lp.png',lp_roi)
-                                                            
-                                                except Exception as e:
-                                                    x1,y1,x2,y2 = int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])
-                                                    lp_roi = roi[y1:y2, x1:x2]
-                                                    cv2.imwrite('rider_lp.png',lp_roi)
-                            
-                                                regions = ['mx', 'in'] # Change to your country
-                                                with open("rider_lp.png", 'rb') as fp:
-                                                    response = requests.post(
-                                                        'https://api.platerecognizer.com/v1/plate-reader/',
-                                                        data=dict(regions=regions),  # Optional
-                                                        files=dict(upload=fp),
-                                                        headers={'Authorization': 'Token 5cb2b9e847d8f063dc54b2fc7eac9c769c3ac4c5'})
-                                                    try:
-                                                        rider_lp_number = response.json()['results'][0]['plate']
-                                                    except Exception as e:
-                                                        pass
-                                                        # print('\nALPR not able to detect',str(e))
-
-                                                fp.close()
-
-                                                os.remove('rider_lp.png')
-
-                                                
+                                            if names[rid_c] == "LP":
+                                                # Record LP bbox (clamped to rider ROI bounds)
+                                                lx1 = max(0, int(xyxy[0]) - 30)
+                                                ly1 = max(0, int(xyxy[1]) - 30)
+                                                lx2 = min(roi.shape[1], int(xyxy[2]) + 30)
+                                                ly2 = min(roi.shape[0], int(xyxy[3]) + 30)
+                                                _lp_bbox_in_roi = (lx1, ly1, lx2, ly2)
                                                 rider_lp_status = True
 
-                                            # print(names[rid_c])q
-                                            # print(xyxy)
-
+                            # --- OCR: always run, using YOLO LP bbox if available ---
+                            plate_text = read_plate_from_rider(roi, lp_bbox=_lp_bbox_in_roi)
+                            if plate_text:
+                                rider_lp_number = plate_text
+                                rider_lp_status = True
 
                             if rider_helmet_status:
                                 print('\n\nRider wearing Helmet')
                             else:
                                 print('\n\nRider not wearing Helmet')
 
-
                             if rider_lp_status:
                                 print('\nRider having LP')
                             else:
                                 print('\nRider not having LP\n\n')
 
-                            print('\nPlate Number : ',rider_lp_number )
-                            print('\nNo. of passengers : ',no_of_passengers )
+                            print('\nPlate Number : ', rider_lp_number)
+                            print('\nNo. of passengers : ', no_of_passengers)
 
 
 
@@ -301,4 +257,4 @@ def start_detecttion(file=None):
 
 
 
-start_detecttion(r"F:\Helmet_Number Plate Detection-GUI\final\test_images\498490_1_En_37_Fig2_HTML.png")
+# start_detecttion(r"F:\Helmet_Number Plate Detection-GUI\final\test_images\498490_1_En_37_Fig2_HTML.png")

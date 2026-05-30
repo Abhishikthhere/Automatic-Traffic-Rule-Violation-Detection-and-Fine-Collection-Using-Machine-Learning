@@ -119,22 +119,23 @@ class Detection:
                 
 
 
-                if data[3]!="None":
-                    self.txtPlateNumber.delete(0,"end")
-                    self.txtPlateNumber.insert(0, data[3])  
+                self.txtPlateNumber.delete(0, "end")
+                if data[3] != "None":
+                    self.txtPlateNumber.insert(0, data[3])
+                else:
+                    self.txtPlateNumber.insert(0, "Not Detected")
 
+                self.txtPassengers.delete(0, "end")
+                if data[4] != "None":
+                    self.txtPassengers.insert(0, data[4])
+                else:
+                    self.txtPassengers.insert(0, "0")
 
-                self.txtPassengers.delete(0,"end")
-                self.txtPassengers.insert(0, data[4])  
-
-
-                if data[2]=="None":
+                if data[2] == "None":
                     self.cmbPlateStatus.set('Not Found')
-                    
-                if data[2]=="True":
+                elif data[2] == "True":
                     self.cmbPlateStatus.set('Visible')
-                    
-                if data[2]=="False":
+                elif data[2] == "False":
                     self.cmbPlateStatus.set('Not Visible')
 
                 # if 'Breaked' in data[5]:

@@ -1,6 +1,6 @@
 output/Det_0.png
-True
+False
 None
 None
-1
+2
 Not
